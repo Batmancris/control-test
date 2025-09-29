@@ -1,0 +1,586 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <!-- 引入Inter字体 -->
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+    <!-- 国内CDN备选，若Google Fonts无法访问可启用下面这行 -->
+    <!-- <link href="https://lf6-cdn-tos.bytecdntp.com/cdn/expire-100-M/inter/3.19.3/inter.css" rel="stylesheet"> -->
+    
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>ESP32 控制中心</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link href="https://cdn.jsdelivr.net/npm/font-awesome@4.7.0/css/font-awesome.min.css" rel="stylesheet">
+    
+    <!-- 配置Tailwind自定义颜色和字体 -->
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    colors: {
+                        primary: '#3B82F6',
+                        secondary: '#10B981',
+                        danger: '#EF4444',
+                        dark: '#1E293B',
+                        light: '#F8FAFC'
+                    },
+                    fontFamily: {
+                        sans: ['Inter', 'system-ui', 'Segoe UI', 'Roboto', 'sans-serif'],
+                    },
+                }
+            }
+        }
+    </script>
+    
+    <style type="text/tailwindcss">
+        @layer utilities {
+            .content-auto {
+                content-visibility: auto;
+            }
+            .card-shadow {
+                box-shadow: 0 10px 15px -3px rgba(0, 0, 0, 0.1), 0 4px 6px -2px rgba(0, 0, 0, 0.05);
+            }
+            .transition-smooth {
+                transition: all 0.3s ease-in-out;
+            }
+            .pressure-display {
+                transition: all 0.5s ease-out;
+            }
+            .pressure-high {
+                color: #EF4444;
+            }
+            .pressure-medium {
+                color: #F59E0B;
+            }
+            .pressure-low {
+                color: #10B981;
+            }
+        }
+
+        /* 全局字体设置，确保所有元素正确应用字体 */
+        body, button, input, div, p, h1, h2, h3 {
+            font-family: 'Inter', system-ui, Segoe UI, Roboto, sans-serif !important;
+        }
+    </style>
+</head>
+<body class="bg-gray-100 min-h-screen font-sans">
+    <div class="container mx-auto px-4 py-8 max-w-6xl">
+        <!-- 页面标题 -->
+        <header class="text-center mb-10">
+            <h1 class="text-[clamp(1.8rem,4vw,2.8rem)] font-bold text-dark mb-2">
+                <i class="fa fa-microchip text-primary mr-3"></i>ESP32 控制中心
+            </h1>
+            <p class="text-gray-600 text-lg">通过网页控制电磁阀和气泵，实时监测气压</p>
+        </header>
+        
+        <!-- 连接状态区域 -->
+        <div class="bg-white rounded-xl p-6 mb-8 card-shadow">
+            <div class="flex flex-col md:flex-row justify-between items-center">
+                <div>
+                    <h2 class="text-xl font-semibold mb-2">连接状态</h2>
+                    <p class="text-gray-600">与ESP32单片机的实时通信连接</p>
+                </div>
+                <div class="mt-4 md:mt-0 flex items-center">
+                    <span id="connection-status" class="inline-flex items-center px-3 py-1 rounded-full text-sm font-medium bg-yellow-100 text-yellow-800">
+                        <span class="w-2 h-2 bg-yellow-500 rounded-full mr-2"></span>
+                        未连接
+                    </span>
+                    <button id="connect-btn" class="ml-4 bg-primary hover:bg-primary/90 text-white px-4 py-2 rounded-lg transition-smooth flex items-center">
+                        <i class="fa fa-plug mr-2"></i>连接设备
+                    </button>
+                </div>
+            </div>
+            
+            <!-- WebSocket连接设置 -->
+            <div id="connection-settings" class="mt-6 hidden">
+                <div class="flex flex-col md:flex-row gap-4">
+                    <div class="flex-1">
+                        <label for="ws-url" class="block text-sm font-medium text-gray-700 mb-1">WebSocket地址</label>
+                        <input type="text" id="ws-url" value="ws://192.168.4.1:81" 
+                            class="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-primary focus:border-primary transition-smooth">
+                        <p class="text-xs text-gray-500 mt-1">默认地址为: ws://[ESP32的IP地址]:81</p>
+                    </div>
+                    <div class="flex items-end">
+                        <button id="confirm-connect" class="bg-secondary hover:bg-secondary/90 text-white px-6 py-2 rounded-lg transition-smooth flex items-center">
+                            <i class="fa fa-check mr-2"></i>确认连接
+                        </button>
+                    </div>
+                </div>
+            </div>
+            
+            <!-- 通信日志 -->
+            <div class="mt-6">
+                <h3 class="text-sm font-semibold text-gray-700 mb-2">通信日志</h3>
+                <div id="log-container" class="h-32 bg-gray-50 border border-gray-200 rounded-lg p-3 overflow-y-auto text-sm font-mono">
+                    <p class="text-gray-500">等待连接...</p>
+                </div>
+            </div>
+        </div>
+        
+        <!-- 控制区域 -->
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-6 mb-8">
+            <!-- 电磁阀控制 -->
+            <div class="bg-white rounded-xl p-6 card-shadow">
+                <h2 class="text-xl font-semibold mb-4 flex items-center">
+                    <i class="fa fa-toggle-on text-primary mr-2"></i>电磁阀控制
+                </h2>
+                <p class="text-gray-600 mb-4">控制8路电磁阀的开关状态（每次仅打开一个气路）</p>
+                
+                <div class="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                    <!-- 8路电磁阀控制按钮 -->
+                    <div id="solenoid-1" class="solenoid-control bg-gray-100 hover:bg-gray-200 p-3 rounded-lg text-center cursor-pointer transition-smooth">
+                        <div class="text-lg font-medium mb-1">电磁阀 1</div>
+                        <div class="text-sm text-gray-500">关闭</div>
+                        <div class="mt-2 inline-block px-2 py-1 rounded text-xs bg-gray-200 text-gray-700">
+                            <i class="fa fa-power-off"></i> 关闭
+                        </div>
+                    </div>
+                    
+                    <div id="solenoid-2" class="solenoid-control bg-gray-100 hover:bg-gray-200 p-3 rounded-lg text-center cursor-pointer transition-smooth">
+                        <div class="text-lg font-medium mb-1">电磁阀 2</div>
+                        <div class="text-sm text-gray-500">关闭</div>
+                        <div class="mt-2 inline-block px-2 py-1 rounded text-xs bg-gray-200 text-gray-700">
+                            <i class="fa fa-power-off"></i> 关闭
+                        </div>
+                    </div>
+                    
+                    <div id="solenoid-3" class="solenoid-control bg-gray-100 hover:bg-gray-200 p-3 rounded-lg text-center cursor-pointer transition-smooth">
+                        <div class="text-lg font-medium mb-1">电磁阀 3</div>
+                        <div class="text-sm text-gray-500">关闭</div>
+                        <div class="mt-2 inline-block px-2 py-1 rounded text-xs bg-gray-200 text-gray-700">
+                            <i class="fa fa-power-off"></i> 关闭
+                        </div>
+                    </div>
+                    
+                    <div id="solenoid-4" class="solenoid-control bg-gray-100 hover:bg-gray-200 p-3 rounded-lg text-center cursor-pointer transition-smooth">
+                        <div class="text-lg font-medium mb-1">电磁阀 4</div>
+                        <div class="text-sm text-gray-500">关闭</div>
+                        <div class="mt-2 inline-block px-2 py-1 rounded text-xs bg-gray-200 text-gray-700">
+                            <i class="fa fa-power-off"></i> 关闭
+                        </div>
+                    </div>
+                    
+                    <div id="solenoid-5" class="solenoid-control bg-gray-100 hover:bg-gray-200 p-3 rounded-lg text-center cursor-pointer transition-smooth">
+                        <div class="text-lg font-medium mb-1">电磁阀 5</div>
+                        <div class="text-sm text-gray-500">关闭</div>
+                        <div class="mt-2 inline-block px-2 py-1 rounded text-xs bg-gray-200 text-gray-700">
+                            <i class="fa fa-power-off"></i> 关闭
+                        </div>
+                    </div>
+                    
+                    <div id="solenoid-6" class="solenoid-control bg-gray-100 hover:bg-gray-200 p-3 rounded-lg text-center cursor-pointer transition-smooth">
+                        <div class="text-lg font-medium mb-1">电磁阀 6</div>
+                        <div class="text-sm text-gray-500">关闭</div>
+                        <div class="mt-2 inline-block px-2 py-1 rounded text-xs bg-gray-200 text-gray-700">
+                            <i class="fa fa-power-off"></i> 关闭
+                        </div>
+                    </div>
+                    
+                    <div id="solenoid-7" class="solenoid-control bg-gray-100 hover:bg-gray-200 p-3 rounded-lg text-center cursor-pointer transition-smooth">
+                        <div class="text-lg font-medium mb-1">电磁阀 7</div>
+                        <div class="text-sm text-gray-500">关闭</div>
+                        <div class="mt-2 inline-block px-2 py-1 rounded text-xs bg-gray-200 text-gray-700">
+                            <i class="fa fa-power-off"></i> 关闭
+                        </div>
+                    </div>
+                    
+                    <div id="solenoid-8" class="solenoid-control bg-gray-100 hover:bg-gray-200 p-3 rounded-lg text-center cursor-pointer transition-smooth">
+                        <div class="text-lg font-medium mb-1">电磁阀 8</div>
+                        <div class="text-sm text-gray-500">关闭</div>
+                        <div class="mt-2 inline-block px-2 py-1 rounded text-xs bg-gray-200 text-gray-700">
+                            <i class="fa fa-power-off"></i> 关闭
+                        </div>
+                    </div>
+                </div>
+                
+                <div class="mt-6 flex justify-center gap-4">
+                    <button id="all-off" class="bg-gray-600 hover:bg-gray-700 text-white px-4 py-2 rounded-lg transition-smooth flex items-center">
+                        <i class="fa fa-power-off mr-2"></i>全部关闭
+                    </button>
+                </div>
+            </div>
+            
+            <!-- 气压监测和设备状态 -->
+            <div class="bg-white rounded-xl p-6 card-shadow">
+                <h2 class="text-xl font-semibold mb-4 flex items-center">
+                    <i class="fa fa-tachometer text-primary mr-2"></i>气压监测
+                </h2>
+                <p class="text-gray-600 mb-6">实时显示当前打开气路的气压值</p>
+                
+                <!-- 气压显示区域 -->
+                <div class="flex flex-col items-center justify-center mb-8">
+                    <div class="text-5xl font-bold pressure-display pressure-low mb-2" id="pressure-value">0.00</div>
+                    <div class="text-xl text-gray-600">千帕 (kPa)</div>
+                    <div class="mt-4 text-sm text-gray-500">
+                        当前监测: <span id="active-solenoid-display" class="font-medium">无</span>
+                    </div>
+                </div>
+                
+                <!-- 设备状态 -->
+                <div class="pt-4 border-t border-gray-200">
+                    <h3 class="text-sm font-semibold text-gray-700 mb-2">设备状态</h3>
+                    <div class="grid grid-cols-2 gap-3 text-sm">
+                        <div class="bg-gray-50 p-3 rounded-lg">
+                            <div class="text-gray-500">电源电压</div>
+                            <div id="voltage" class="font-medium">-- V</div>
+                        </div>
+                        <div class="bg-gray-50 p-3 rounded-lg">
+                            <div class="text-gray-500">活跃电磁阀</div>
+                            <div id="active-solenoids" class="font-medium">0 个</div>
+                        </div>
+                        <div class="bg-gray-50 p-3 rounded-lg">
+                            <div class="text-gray-500">系统温度</div>
+                            <div id="temperature" class="font-medium">-- °C</div>
+                        </div>
+                        <div class="bg-gray-50 p-3 rounded-lg">
+                            <div class="text-gray-500">更新频率</div>
+                            <div id="update-rate" class="font-medium">-- Hz</div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+        
+        <!-- 页脚 -->
+        <footer class="text-center text-gray-500 text-sm py-4">
+            <p>ESP32 控制中心 &copy; 2023 | 用于气路控制与气压监测</p>
+        </footer>
+    </div>
+
+    <script>
+        // 全局变量
+        let websocket;
+        let isConnected = false;
+        const solenoidStates = Array(9).fill(false); // 索引1-8对应8个电磁阀
+        let lastPressure = 0;
+        let lastUpdateTime = 0;
+        let updateRate = 0;
+        
+        // DOM元素
+        const connectionStatus = document.getElementById('connection-status');
+        const connectBtn = document.getElementById('connect-btn');
+        const connectionSettings = document.getElementById('connection-settings');
+        const wsUrlInput = document.getElementById('ws-url');
+        const confirmConnect = document.getElementById('confirm-connect');
+        const logContainer = document.getElementById('log-container');
+        const solenoidControls = document.querySelectorAll('.solenoid-control');
+        const allOffBtn = document.getElementById('all-off');
+        
+        // 状态显示元素
+        const voltageDisplay = document.getElementById('voltage');
+        const activeSolenoidsDisplay = document.getElementById('active-solenoids');
+        const temperatureDisplay = document.getElementById('temperature');
+        const pressureValue = document.getElementById('pressure-value');
+        const activeSolenoidDisplay = document.getElementById('active-solenoid-display');
+        const updateRateDisplay = document.getElementById('update-rate');
+        
+        // 初始化事件监听
+        function initEventListeners() {
+            // 连接按钮点击事件
+            connectBtn.addEventListener('click', () => {
+                connectionSettings.classList.toggle('hidden');
+            });
+            
+            // 确认连接按钮点击事件
+            confirmConnect.addEventListener('click', connectToWebSocket);
+            
+            // 电磁阀控制按钮点击事件
+            solenoidControls.forEach((control, index) => {
+                control.addEventListener('click', () => {
+                    const solenoidId = index + 1;
+                    // 每次只打开一个电磁阀，先关闭所有再打开当前选中的
+                    toggleSingleSolenoid(solenoidId);
+                });
+            });
+            
+            // 全部关闭按钮
+            allOffBtn.addEventListener('click', turnAllOff);
+        }
+        
+        // 连接到WebSocket
+        function connectToWebSocket() {
+            const wsUrl = wsUrlInput.value.trim();
+            
+            if (!wsUrl) {
+                addLog('请输入WebSocket地址', 'error');
+                return;
+            }
+            
+            try {
+                // 关闭现有连接
+                if (websocket && websocket.readyState === WebSocket.OPEN) {
+                    websocket.close();
+                }
+                
+                // 创建新连接
+                websocket = new WebSocket(wsUrl);
+                
+                // 连接打开
+                websocket.onopen = function() {
+                    isConnected = true;
+                    updateConnectionStatus(true);
+                    addLog(`已连接到 ${wsUrl}`, 'success');
+                    
+                    // 发送握手消息
+                    sendMessage({
+                        type: 'handshake',
+                        device: 'control-panel'
+                    });
+                };
+                
+                // 接收消息
+                websocket.onmessage = function(event) {
+                    handleMessage(event.data);
+                };
+                
+                // 连接关闭
+                websocket.onclose = function() {
+                    isConnected = false;
+                    updateConnectionStatus(false);
+                    addLog('连接已关闭', 'info');
+                };
+                
+                // 连接错误
+                websocket.onerror = function(error) {
+                    addLog(`连接错误: ${error}`, 'error');
+                };
+                
+            } catch (error) {
+                addLog(`连接失败: ${error}`, 'error');
+            }
+        }
+        
+        // 更新连接状态显示
+        function updateConnectionStatus(connected) {
+            if (connected) {
+                connectionStatus.className = 'inline-flex items-center px-3 py-1 rounded-full text-sm font-medium bg-green-100 text-green-800';
+                connectionStatus.innerHTML = '<span class="w-2 h-2 bg-green-500 rounded-full mr-2"></span>已连接';
+                connectBtn.innerHTML = '<i class="fa fa-unplug mr-2"></i>断开连接';
+            } else {
+                connectionStatus.className = 'inline-flex items-center px-3 py-1 rounded-full text-sm font-medium bg-yellow-100 text-yellow-800';
+                connectionStatus.innerHTML = '<span class="w-2 h-2 bg-yellow-500 rounded-full mr-2"></span>未连接';
+                connectBtn.innerHTML = '<i class="fa fa-plug mr-2"></i>连接设备';
+            }
+        }
+        
+        // 添加日志消息
+        function addLog(message, type = 'info') {
+            const timestamp = new Date().toLocaleTimeString();
+            const logEntry = document.createElement('p');
+            
+            let typeClass = '';
+            let typeIcon = '';
+            
+            switch(type) {
+                case 'success':
+                    typeClass = 'text-green-700';
+                    typeIcon = '<i class="fa fa-check-circle text-green-500 mr-1"></i>';
+                    break;
+                case 'error':
+                    typeClass = 'text-red-700';
+                    typeIcon = '<i class="fa fa-exclamation-circle text-red-500 mr-1"></i>';
+                    break;
+                case 'send':
+                    typeClass = 'text-blue-700';
+                    typeIcon = '<i class="fa fa-arrow-right text-blue-500 mr-1"></i>';
+                    break;
+                case 'receive':
+                    typeClass = 'text-purple-700';
+                    typeIcon = '<i class="fa fa-arrow-left text-purple-500 mr-1"></i>';
+                    break;
+                default:
+                    typeClass = 'text-gray-700';
+                    typeIcon = '<i class="fa fa-info-circle text-gray-500 mr-1"></i>';
+            }
+            
+            logEntry.className = `${typeClass} mb-1`;
+            logEntry.innerHTML = `[${timestamp}] ${typeIcon} ${message}`;
+            
+            logContainer.appendChild(logEntry);
+            logContainer.scrollTop = logContainer.scrollHeight;
+            
+            // 限制日志数量
+            if (logContainer.children.length > 50) {
+                logContainer.removeChild(logContainer.firstChild);
+            }
+        }
+        
+        // 发送消息到WebSocket
+        function sendMessage(data) {
+            if (!isConnected || !websocket || websocket.readyState !== WebSocket.OPEN) {
+                addLog('未连接到设备，无法发送消息', 'error');
+                return;
+            }
+            
+            try {
+                const jsonData = JSON.stringify(data);
+                websocket.send(jsonData);
+                addLog(`发送: ${jsonData}`, 'send');
+            } catch (error) {
+                addLog(`发送失败: ${error}`, 'error');
+            }
+        }
+        
+        // 处理接收到的消息
+        function handleMessage(data) {
+            addLog(`接收: ${data}`, 'receive');
+            
+            try {
+                const message = JSON.parse(data);
+                
+                // 根据消息类型处理
+                switch(message.type) {
+                    case 'status':
+                        updateDeviceStatus(message.data);
+                        break;
+                    case 'solenoid_state':
+                        updateSolenoidState(message.id, message.state);
+                        break;
+                    case 'pressure':
+                        updatePressure(message.value);
+                        break;
+                    case 'acknowledgment':
+                        addLog(`设备确认: ${message.message}`, 'success');
+                        break;
+                    default:
+                        addLog(`收到未知类型消息: ${JSON.stringify(message)}`, 'info');
+                }
+            } catch (error) {
+                addLog(`解析消息失败: ${error}`, 'error');
+            }
+        }
+        
+        // 更新设备状态显示
+        function updateDeviceStatus(status) {
+            if (status.voltage) {
+                voltageDisplay.textContent = `${status.voltage.toFixed(1)} V`;
+            }
+            
+            if (status.activeSolenoids !== undefined) {
+                activeSolenoidsDisplay.textContent = `${status.activeSolenoids} 个`;
+            }
+            
+            if (status.temperature) {
+                temperatureDisplay.textContent = `${status.temperature.toFixed(1)} °C`;
+            }
+            
+            // 如果状态消息中包含气压数据，也进行更新
+            if (status.pressure !== undefined) {
+                updatePressure(status.pressure);
+            }
+        }
+        
+        // 更新气压显示
+        function updatePressure(value) {
+            // 计算更新频率
+            const now = Date.now();
+            if (lastUpdateTime > 0) {
+                const interval = (now - lastUpdateTime) / 1000; // 秒
+                updateRate = Math.round(1 / interval * 10) / 10; // 保留一位小数
+                updateRateDisplay.textContent = `${updateRate} Hz`;
+            }
+            lastUpdateTime = now;
+            
+            // 更新气压值显示
+            pressureValue.textContent = value.toFixed(2);
+            lastPressure = value;
+            
+            // 根据气压值改变颜色
+            if (value > 50) {
+                pressureValue.className = 'text-5xl font-bold pressure-display pressure-high mb-2';
+            } else if (value > 20) {
+                pressureValue.className = 'text-5xl font-bold pressure-display pressure-medium mb-2';
+            } else {
+                pressureValue.className = 'text-5xl font-bold pressure-display pressure-low mb-2';
+            }
+            
+            // 更新当前活跃的电磁阀显示
+            const activeId = solenoidStates.findIndex(state => state);
+            if (activeId > 0) {
+                activeSolenoidDisplay.textContent = `电磁阀 ${activeId}`;
+            } else {
+                activeSolenoidDisplay.textContent = '无';
+            }
+        }
+        
+        // 更新电磁阀状态显示
+        function updateSolenoidState(id, state) {
+            if (id < 1 || id > 8) return;
+            
+            solenoidStates[id] = state;
+            const control = document.getElementById(`solenoid-${id}`);
+            
+            if (state) {
+                control.className = 'solenoid-control bg-green-50 hover:bg-green-100 p-3 rounded-lg text-center cursor-pointer transition-smooth';
+                control.innerHTML = `
+                    <div class="text-lg font-medium mb-1">电磁阀 ${id}</div>
+                    <div class="text-sm text-green-700">打开</div>
+                    <div class="mt-2 inline-block px-2 py-1 rounded text-xs bg-green-100 text-green-800">
+                        <i class="fa fa-power-off"></i> 打开
+                    </div>
+                `;
+            } else {
+                control.className = 'solenoid-control bg-gray-100 hover:bg-gray-200 p-3 rounded-lg text-center cursor-pointer transition-smooth';
+                control.innerHTML = `
+                    <div class="text-lg font-medium mb-1">电磁阀 ${id}</div>
+                    <div class="text-sm text-gray-500">关闭</div>
+                    <div class="mt-2 inline-block px-2 py-1 rounded text-xs bg-gray-200 text-gray-700">
+                        <i class="fa fa-power-off"></i> 关闭
+                    </div>
+                `;
+            }
+            
+            // 更新活跃电磁阀数量
+            const activeCount = solenoidStates.filter(state => state).length;
+            activeSolenoidsDisplay.textContent = `${activeCount} 个`;
+            
+            // 更新当前监测的电磁阀显示
+            const activeId = solenoidStates.findIndex(state => state);
+            if (activeId > 0) {
+                activeSolenoidDisplay.textContent = `电磁阀 ${activeId}`;
+            } else {
+                activeSolenoidDisplay.textContent = '无';
+            }
+        }
+        
+        // 切换单个电磁阀（关闭其他所有）
+        function toggleSingleSolenoid(id) {
+            // 检查当前状态，如果已经打开则关闭
+            if (solenoidStates[id]) {
+                sendMessage({
+                    type: 'solenoid',
+                    id: id,
+                    state: false
+                });
+            } else {
+                // 先关闭所有电磁阀
+                sendMessage({
+                    type: 'all_solenoids',
+                    state: false
+                });
+                
+                // 短暂延迟后打开选中的电磁阀
+                setTimeout(() => {
+                    sendMessage({
+                        type: 'solenoid',
+                        id: id,
+                        state: true
+                    });
+                }, 100); // 100ms延迟，确保关闭命令已执行
+            }
+        }
+        
+        // 全部关闭
+        function turnAllOff() {
+            sendMessage({
+                type: 'all_solenoids',
+                state: false
+            });
+        }
+        
+        // 页面加载完成后初始化
+        window.addEventListener('load', initEventListeners);
+    </script>
+</body>
+</html>
+    
